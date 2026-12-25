@@ -1,4 +1,4 @@
-import type { VideoMeta, CropRect, Rotation, ExportFormat, ExportQuality } from './types';
+import type { TimeRange, VideoMeta, CropRect, Rotation, ExportFormat, ExportQuality } from './types';
 
 export interface DesktopLoadedFile {
   fileId: string;
@@ -11,8 +11,8 @@ export interface DesktopExportPayload {
   outputPath: string;
   sourceWidth: number;
   sourceHeight: number;
-  trimStart: number;
-  trimEnd: number;
+  segments: TimeRange[];
+  mutes: TimeRange[];
   crop: CropRect;
   zoom: number;
   panX: number;
@@ -43,6 +43,7 @@ export interface CutterDesktopAPI {
   runExport: (
     payload: DesktopExportPayload,
   ) => Promise<{ outputPath: string; outputSize: number; filename: string }>;
+  cancelExport: () => Promise<void>;
   onExportProgress: (callback: (data: { jobId: string; progress: number }) => void) => () => void;
   onOpenFileEvent: (callback: (data: DesktopLoadedFile) => void) => () => void;
   showInFolder: (filePath: string) => Promise<void>;

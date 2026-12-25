@@ -8,10 +8,14 @@ import {
   Volume2,
   VolumeX,
   RotateCcw,
+  Scissors,
+  Undo2,
+  X,
 } from 'lucide-react';
-import type { EditState } from '../types';
+import type { EditState, TimeRange } from '../types';
 import { formatShortTick, formatTimecode } from '../utils/timecode';
 import { clamp, isTrimModified } from '../utils/geometry';
+import { findRange, getKeptDuration } from '../utils/ranges';
 
 interface TimelineDockProps {
   src: string;
@@ -26,6 +30,13 @@ interface TimelineDockProps {
   onToggleLoop: () => void;
   onToggleMute: () => void;
   onSeek: (time: number) => void;
+  selection: TimeRange | null;
+  selectionIsCut: boolean;
+  selectionIsMuted: boolean;
+  canCut: boolean;
+  onSelect: (range: TimeRange | null) => void;
+  onToggleCut: () => void;
+  onToggleSelectionMute: () => void;
   onSetIn: () => void;
   onSetOut: () => void;
   onResetTrim: () => void;
@@ -49,6 +60,13 @@ export function TimelineDock({
   onToggleLoop,
   onToggleMute,
   onSeek,
+  selection,
+  selectionIsCut,
+  selectionIsMuted,
+  canCut,
+  onSelect,
+  onToggleCut,
+  onToggleSelectionMute,
   onSetIn,
   onSetOut,
   onResetTrim,
@@ -58,7 +76,9 @@ export function TimelineDock({
 }: TimelineDockProps) {
   const trackRef = useRef<HTMLDivElement>(null);
   const [thumbnails, setThumbnails] = useState<string[]>([]);
-  const dragModeRef = useRef<'playhead' | 'in' | 'out' | null>(null);
+  const dragModeRef = useRef<'playhead' | 'in' | 'out' | 'select' | null>(null);
+  // Fixed end of the selection being dragged; pressX is null once it counts as a drag
+  const selectRef = useRef<{ anchor: number; pressX: number | null }>({ anchor: 0, pressX: null });
 
   // Extract real filmstrip thumbnails asynchronously via a detached video element
   useEffect(() => {
@@ -146,7 +166,7 @@ export function TimelineDock({
   const inPct = clamp((edit.trimStart / safeDuration) * 100, 0, 100);
   const outPct = clamp((edit.trimEnd / safeDuration) * 100, 0, 100);
   const headPct = clamp((currentTime / safeDuration) * 100, 0, 100);
-  const cutDuration = Math.max(0, edit.trimEnd - edit.trimStart);
+  const cutDuration = getKeptDuration(edit);
   const trimmed = isTrimModified(edit.trimStart, edit.trimEnd, safeDuration);
 
   const ticks = useMemo(() => {
@@ -166,6 +186,8 @@ export function TimelineDock({
     return ratio * safeDuration;
   };
 
+  const pct = (time: number) => clamp((time / safeDuration) * 100, 0, 100);
+
   const applyDrag = (clientX: number) => {
     const t = timeFromClientX(clientX);
     const mode = dragModeRef.current;
@@ -179,10 +201,27 @@ export function TimelineDock({
       const clamped = clamp(t, Math.min(safeDuration, edit.trimStart + 0.1), safeDuration);
       onPreviewEdit((prev) => ({ ...prev, trimEnd: clamped }));
       onSeek(clamped);
+    } else if (mode === 'select') {
+      const { anchor, pressX } = selectRef.current;
+      if (pressX !== null && Math.abs(clientX - pressX) < 4) return;
+      selectRef.current.pressX = null;
+      const a = clamp(anchor, edit.trimStart, edit.trimEnd);
+      const b = clamp(t, edit.trimStart, edit.trimEnd);
+      onSelect(Math.abs(a - b) < 0.05 ? null : { start: Math.min(a, b), end: Math.max(a, b) });
+      onSeek(b);
     }
   };
 
-  const startDrag = (mode: 'playhead' | 'in' | 'out') => (e: React.PointerEvent) => {
+  /** Drag on the filmstrip to select a part, or pass the opposite edge to resize the selection */
+  const startSelect = (e: React.PointerEvent, anchor?: number) => {
+    selectRef.current = {
+      anchor: anchor ?? timeFromClientX(e.clientX),
+      pressX: anchor === undefined ? e.clientX : null,
+    };
+    startDrag('select')(e);
+  };
+
+  const startDrag = (mode: 'playhead' | 'in' | 'out' | 'select') => (e: React.PointerEvent) => {
     e.stopPropagation();
     if (e.button !== 0) return;
     dragModeRef.current = mode;
@@ -208,6 +247,12 @@ export function TimelineDock({
     }
     if (mode === 'in' || mode === 'out') {
       onEndPreview();
+    }
+    // A plain click seeks, and picks up the cut or muted part under it
+    if (mode === 'select' && selectRef.current.pressX !== null) {
+      const t = timeFromClientX(e.clientX);
+      onSelect(findRange(edit.cuts, t) ?? findRange(edit.mutes, t) ?? null);
+      onSeek(t);
     }
   };
 
@@ -296,13 +341,57 @@ export function TimelineDock({
           </div>
           <span className="h-3.5 w-px bg-white/[0.1]" aria-hidden="true" />
           <div className="text-[12px] text-[#a1a1a6]">
-            <span>Cut </span>
-            <span className="text-[#ededed]">{formatTimecode(cutDuration)}</span>
+            <span>{selection ? 'Selected ' : 'Length '}</span>
+            <span className="text-[#ededed]">{formatTimecode(selection ? selection.end - selection.start : cutDuration)}</span>
           </div>
         </div>
 
-        {/* Right: Quick trim actions */}
+        {/* Right: actions for the selected part, otherwise quick trim */}
+        {selection ? (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onToggleCut}
+              disabled={!canCut}
+              title={
+                !canCut
+                  ? 'This would remove the whole clip'
+                  : selectionIsCut
+                    ? 'Put the selected part back (Delete)'
+                    : 'Remove the selected part (Delete)'
+              }
+              className="h-7 px-2.5 rounded-[6px] bg-[#ededed] text-[#0f0f10] hover:bg-white disabled:opacity-35 text-[12px] font-medium flex items-center gap-1.5 transition-[background-color,transform] duration-140 ease-cutter active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e85d3f]"
+            >
+              {selectionIsCut ? <Undo2 size={14} strokeWidth={1.5} /> : <Scissors size={14} strokeWidth={1.5} />}
+              <span>{selectionIsCut ? 'Put back' : 'Cut out'}</span>
+              <kbd className="font-mono text-[10px] text-[#5c5c62]">Del</kbd>
+            </button>
+            <button
+              type="button"
+              onClick={onToggleSelectionMute}
+              disabled={!hasAudio}
+              title={hasAudio ? `${selectionIsMuted ? 'Unmute' : 'Mute'} the selected part (M)` : 'No audio track'}
+              className="h-7 px-2.5 rounded-[6px] border border-white/[0.08] bg-[#232325] hover:bg-[#2c2c2f] disabled:opacity-35 text-[12px] font-medium text-[#ededed] flex items-center gap-1.5 transition-[background-color,transform] duration-140 ease-cutter active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e85d3f]/70"
+            >
+              {selectionIsMuted ? <Volume2 size={14} strokeWidth={1.5} /> : <VolumeX size={14} strokeWidth={1.5} />}
+              <span>{selectionIsMuted ? 'Unmute part' : 'Mute part'}</span>
+              <kbd className="font-mono text-[10px] text-[#85858b]">M</kbd>
+            </button>
+            <button
+              type="button"
+              onClick={() => onSelect(null)}
+              title="Clear selection (Esc)"
+              aria-label="Clear selection"
+              className="h-7 w-7 rounded-[6px] hover:bg-[#232325] flex items-center justify-center text-[#85858b] hover:text-[#ededed] transition-[color,background-color] duration-140 ease-cutter focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#e85d3f]/70"
+            >
+              <X size={14} strokeWidth={1.5} />
+            </button>
+          </div>
+        ) : (
         <div className="flex items-center gap-1.5">
+          <span className="mr-2 text-[12px] text-[#85858b] whitespace-nowrap">
+            Drag on the filmstrip to cut or mute a part
+          </span>
           <button
             type="button"
             onClick={onSetIn}
@@ -333,6 +422,7 @@ export function TimelineDock({
             </button>
           )}
         </div>
+        )}
       </div>
 
       {/* Ruler + Filmstrip track */}
@@ -370,7 +460,10 @@ export function TimelineDock({
           </div>
 
           {/* Filmstrip rail */}
-          <div className="relative h-[68px] rounded-[8px] bg-[#0f0f10] border border-white/[0.08] overflow-hidden">
+          <div
+            onPointerDown={(e) => startSelect(e)}
+            className="relative h-[68px] cursor-crosshair rounded-[8px] bg-[#0f0f10] border border-white/[0.08] overflow-hidden"
+          >
             {/* Thumbnails */}
             <div className="absolute inset-0 flex">
               {thumbnails.length > 0 ? (
@@ -387,6 +480,28 @@ export function TimelineDock({
                 <div className="w-full h-full bg-[#141415]" />
               )}
             </div>
+
+            {/* Muted parts */}
+            {edit.mutes.map((r) => (
+              <div
+                key={r.start}
+                style={{ left: `${pct(r.start)}%`, width: `${pct(r.end) - pct(r.start)}%` }}
+                className="pointer-events-none absolute bottom-0 h-5 bg-[#0f0f10]/80 border-x border-white/[0.3] flex items-center justify-center overflow-hidden"
+              >
+                <VolumeX size={13} strokeWidth={1.5} className="shrink-0 text-[#ededed]" />
+              </div>
+            ))}
+
+            {/* Cut out parts */}
+            {edit.cuts.map((r) => (
+              <div
+                key={r.start}
+                style={{ left: `${pct(r.start)}%`, width: `${pct(r.end) - pct(r.start)}%` }}
+                className="cutter-removed pointer-events-none absolute top-0 bottom-0 border-x border-white/[0.3] flex items-center justify-center overflow-hidden"
+              >
+                <Scissors size={15} strokeWidth={1.5} className="shrink-0 text-[#a1a1a6]" />
+              </div>
+            ))}
 
             {/* Trimmed-out scrims */}
             {inPct > 0 && (
@@ -407,6 +522,23 @@ export function TimelineDock({
               style={{ left: `${inPct}%`, width: `${Math.max(0, outPct - inPct)}%` }}
               className="pointer-events-none absolute top-0 bottom-0 border-t-2 border-b-2 border-[#e85d3f]"
             />
+
+            {/* Selected part, resizable from both edges */}
+            {selection && (
+              <div
+                style={{ left: `${pct(selection.start)}%`, width: `${pct(selection.end) - pct(selection.start)}%` }}
+                className="pointer-events-none absolute top-0 bottom-0 z-[15] border-2 border-[#ededed] bg-[#ededed]/20 rounded-[4px]"
+              >
+                <div
+                  onPointerDown={(e) => startSelect(e, selection.end)}
+                  className="pointer-events-auto absolute top-0 bottom-0 -left-[2px] w-1.5 bg-[#ededed] cursor-ew-resize"
+                />
+                <div
+                  onPointerDown={(e) => startSelect(e, selection.start)}
+                  className="pointer-events-auto absolute top-0 bottom-0 -right-[2px] w-1.5 bg-[#ededed] cursor-ew-resize"
+                />
+              </div>
+            )}
 
             {/* Left trim handle */}
             <div

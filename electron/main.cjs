@@ -121,6 +121,8 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      // Cuts and mutes are applied by a timer, keep it running while minimized
+      backgroundThrottling: false,
     },
   });
 
@@ -232,6 +234,10 @@ function registerIpc() {
     } finally {
       activeChildren.delete(child);
     }
+  });
+
+  ipcMain.handle('cutter:cancel-export', () => {
+    for (const child of activeChildren) child.kill();
   });
 
   ipcMain.handle('cutter:show-in-folder', (_evt, filePath) => {

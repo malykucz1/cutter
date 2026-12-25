@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('cutterDesktop', {
   getInitialFile: () => ipcRenderer.invoke('cutter:get-initial-file'),
   chooseSavePath: (payload) => ipcRenderer.invoke('cutter:save-dialog', payload),
   runExport: (payload) => ipcRenderer.invoke('cutter:export', payload),
+  cancelExport: () => ipcRenderer.invoke('cutter:cancel-export'),
   onExportProgress: (callback) => {
     const listener = (_evt, data) => callback(data);
     ipcRenderer.on('cutter:export-progress', listener);

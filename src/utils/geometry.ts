@@ -44,6 +44,8 @@ export function isTrimModified(trimStart: number, trimEnd: number, duration: num
 export function isEditModified(edit: EditState, duration: number): boolean {
   return (
     isTrimModified(edit.trimStart, edit.trimEnd, duration) ||
+    edit.cuts.length > 0 ||
+    edit.mutes.length > 0 ||
     isCropModified(edit.crop) ||
     edit.zoom > 1.005 ||
     Math.abs(edit.panX) > 0.005 ||

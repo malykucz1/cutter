@@ -67,7 +67,7 @@ export function DropStage({
           </h1>
 
           <p className="text-[14px] leading-[22px] text-[#a1a1a6] max-w-[360px] mb-8">
-            Trim, crop, zoom, and export locally with FFmpeg. Files stay on this machine.
+            Trim, cut parts out, mute, crop, and export locally with FFmpeg. Files stay on this machine.
           </p>
 
           <div className="flex flex-wrap items-center justify-center gap-3">

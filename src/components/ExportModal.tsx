@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { X, Download, Check, AlertCircle, FolderOpen, ExternalLink } from 'lucide-react';
 import type { EditState, ExportFormat, ExportQuality, VideoMeta } from '../types';
 import { getOutputSize } from '../utils/geometry';
+import { getKeptDuration, getKeptSegments } from '../utils/ranges';
 import { formatBytes, formatTimecode } from '../utils/timecode';
 
 interface ExportModalProps {
@@ -37,6 +38,9 @@ export function ExportModal({
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ExportResult | null>(null);
+  const canceledRef = useRef(false);
+  const webJobRef = useRef<string | null>(null);
+  const isBusy = phase === 'uploading' || phase === 'rendering';
 
   useEffect(() => {
     if (open) {
@@ -47,10 +51,19 @@ export function ExportModal({
     }
   }, [open]);
 
+  useEffect(() => {
+    if (!open || isBusy) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, isBusy, onClose]);
+
   if (!open) return null;
 
   const outputSize = getOutputSize(meta.width, meta.height, edit);
-  const outDuration = Math.max(0.05, (edit.trimEnd - edit.trimStart) / edit.speed);
+  const outDuration = getKeptDuration(edit) / edit.speed;
   const audioLabel =
     format === 'gif'
       ? 'None (GIF)'
@@ -69,7 +82,15 @@ export function ExportModal({
     a.remove();
   };
 
+  const cancelExport = () => {
+    canceledRef.current = true;
+    if (isDesktop) window.cutterDesktop?.cancelExport();
+    else if (webJobRef.current) fetch(`/api/export/${webJobRef.current}`, { method: 'DELETE' });
+  };
+
   const handleExport = async () => {
+    canceledRef.current = false;
+    webJobRef.current = null;
     setError(null);
     setResult(null);
     setProgress(0);
@@ -96,8 +117,8 @@ export function ExportModal({
             outputPath,
             sourceWidth: meta.width,
             sourceHeight: meta.height,
-            trimStart: edit.trimStart,
-            trimEnd: edit.trimEnd,
+            segments: getKeptSegments(edit),
+            mutes: edit.mutes,
             crop: edit.crop,
             zoom: edit.zoom,
             panX: edit.panX,
@@ -127,6 +148,10 @@ export function ExportModal({
       // Web fallback flow: upload + poll + download
       setPhase('uploading');
       const fileId = await ensureUploaded();
+      if (canceledRef.current) {
+        setPhase('idle');
+        return;
+      }
 
       setPhase('rendering');
       const startRes = await fetch('/api/export', {
@@ -136,8 +161,8 @@ export function ExportModal({
           fileId,
           sourceWidth: meta.width,
           sourceHeight: meta.height,
-          trimStart: edit.trimStart,
-          trimEnd: edit.trimEnd,
+          segments: getKeptSegments(edit),
+          mutes: edit.mutes,
           crop: edit.crop,
           zoom: edit.zoom,
           panX: edit.panX,
@@ -158,6 +183,8 @@ export function ExportModal({
       }
 
       const jobId = startJson.jobId;
+      webJobRef.current = jobId;
+      if (canceledRef.current) cancelExport();
       while (true) {
         await new Promise((r) => setTimeout(r, 200));
         const statusRes = await fetch(`/api/export/${jobId}/status`);
@@ -188,12 +215,14 @@ export function ExportModal({
         }
       }
     } catch (err) {
+      if (canceledRef.current) {
+        setPhase('idle');
+        return;
+      }
       setPhase('error');
       setError(err instanceof Error ? err.message : 'Export failed');
     }
   };
-
-  const isBusy = phase === 'uploading' || phase === 'rendering';
 
   return (
     <div
@@ -359,11 +388,10 @@ export function ExportModal({
         <div className="flex items-center justify-end gap-2 pt-1">
           <button
             type="button"
-            onClick={onClose}
-            disabled={isBusy}
+            onClick={isBusy ? cancelExport : onClose}
             className="h-9 px-3.5 rounded-[8px] border border-white/[0.1] bg-[#232325] hover:bg-[#2b2b2e] disabled:opacity-35 text-[13px] font-medium text-[#ededed] transition-[background-color,opacity] duration-140 ease-cutter"
           >
-            {phase === 'done' ? 'Close' : 'Cancel'}
+            {phase === 'done' ? 'Close' : isBusy ? 'Cancel export' : 'Cancel'}
           </button>
 
           {phase === 'done' && result?.outputPath && window.cutterDesktop ? (
@@ -398,7 +426,7 @@ export function ExportModal({
             <button
               type="button"
               onClick={handleExport}
-              disabled={isBusy}
+              disabled={isBusy || outDuration === 0}
               className="h-9 px-4 rounded-[8px] bg-[#ededed] text-[#0f0f10] hover:bg-white disabled:opacity-40 text-[13px] font-medium flex items-center gap-2 transition-[background-color,opacity,transform] duration-140 ease-cutter active:scale-[0.98]"
             >
               <Download size={15} strokeWidth={1.5} />

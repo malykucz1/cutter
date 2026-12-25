@@ -5,10 +5,19 @@ import {
   type AspectPreset,
   type HealthState,
   type Rotation,
+  type TimeRange,
   type VideoMeta,
 } from './types';
 import { useEditHistory } from './hooks/useEditHistory';
 import { clamp, fitCropToAspect, getOrientedSize } from './utils/geometry';
+import {
+  addRange,
+  coversRange,
+  findRange,
+  getKeptDuration,
+  getKeptSegments,
+  subtractRange,
+} from './utils/ranges';
 import { TopBar } from './components/TopBar';
 import { DropStage } from './components/DropStage';
 import { VideoStage } from './components/VideoStage';
@@ -47,6 +56,7 @@ export default function App() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [loop, setLoop] = useState(true);
   const [currentTime, setCurrentTime] = useState(0);
+  const [selection, setSelection] = useState<TimeRange | null>(null);
 
   const {
     edit,
@@ -61,7 +71,7 @@ export default function App() {
     resetHistory,
   } = useEditHistory(createInitialEdit(10));
 
-  // Keep latest values accessible inside rAF playback loop
+  // Keep latest values accessible inside the playback loop
   const editRef = useRef(edit);
   editRef.current = edit;
   const loopRef = useRef(loop);
@@ -121,6 +131,7 @@ export default function App() {
       setExportOpen(false);
       setIsPlaying(false);
       setCurrentTime(0);
+      setSelection(null);
       resetHistory(createInitialEdit(loaded.meta.duration || 10));
     },
     [resetHistory],
@@ -180,6 +191,7 @@ export default function App() {
       setExportOpen(false);
       setIsPlaying(false);
       setCurrentTime(0);
+      setSelection(null);
       resetHistory(createInitialEdit(10));
     },
     [loadDesktopClip, resetHistory],
@@ -265,50 +277,54 @@ export default function App() {
     return json.fileId;
   }, [clip]);
 
-  // Sync video playbackRate, mute, volume with edit state
+  // Sync video playbackRate and volume with edit state (muting happens in the playback loop)
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
     v.playbackRate = clamp(edit.speed, 0.25, 4);
-    v.muted = edit.muted;
     v.volume = clamp(edit.volume, 0, 1);
-  }, [edit.speed, edit.muted, edit.volume, clip?.url]);
+  }, [edit.speed, edit.volume, clip?.url]);
 
-  // High-precision rAF loop keeping playhead inside [trimStart, trimEnd]
+  // Plays only the kept parts and applies muted parts. A timer, because animation frames stop while minimized
   useEffect(() => {
     const v = videoRef.current;
     if (!v || !clip) return;
 
-    let raf = 0;
     const tick = () => {
-      const { trimStart, trimEnd } = editRef.current;
       const t = v.currentTime;
+      v.muted = editRef.current.muted || Boolean(findRange(editRef.current.mutes, t));
       if (!v.paused) {
-        if (t >= trimEnd - 0.01 || v.ended) {
+        const kept = getKeptSegments(editRef.current);
+        const part = v.ended ? undefined : kept.find((r) => t < r.end - 0.01);
+        if (kept.length === 0) {
+          v.pause();
+        } else if (!part) {
           if (loopRef.current) {
-            v.currentTime = trimStart;
-            if (v.paused) v.play().catch(() => {});
-            setCurrentTime(trimStart);
+            v.currentTime = kept[0].start;
+            setCurrentTime(kept[0].start);
           } else {
+            const { end } = kept[kept.length - 1];
             v.pause();
-            v.currentTime = trimEnd;
-            setCurrentTime(trimEnd);
+            v.currentTime = end;
+            setCurrentTime(end);
             setIsPlaying(false);
           }
+        } else if (t < part.start - 0.02) {
+          v.currentTime = part.start;
+          setCurrentTime(part.start);
         } else {
           setCurrentTime(t);
         }
       }
-      raf = requestAnimationFrame(tick);
     };
 
     const onPlay = () => setIsPlaying(true);
     const onPause = () => setIsPlaying(false);
     const onSeeked = () => setCurrentTime(v.currentTime);
     const onEnded = () => {
-      const { trimStart } = editRef.current;
-      if (loopRef.current) {
-        v.currentTime = trimStart;
+      const kept = getKeptSegments(editRef.current);
+      if (loopRef.current && kept.length > 0) {
+        v.currentTime = kept[0].start;
         v.play().catch(() => {});
       } else {
         setIsPlaying(false);
@@ -319,10 +335,10 @@ export default function App() {
     v.addEventListener('pause', onPause);
     v.addEventListener('seeked', onSeeked);
     v.addEventListener('ended', onEnded);
-    raf = requestAnimationFrame(tick);
+    const timer = window.setInterval(tick, 15);
 
     return () => {
-      cancelAnimationFrame(raf);
+      window.clearInterval(timer);
       v.removeEventListener('play', onPlay);
       v.removeEventListener('pause', onPause);
       v.removeEventListener('seeked', onSeeked);
@@ -343,10 +359,12 @@ export default function App() {
     const v = videoRef.current;
     if (!v || !clipRef.current) return;
     if (v.paused) {
-      const { trimStart, trimEnd } = editRef.current;
-      if (v.currentTime < trimStart || v.currentTime >= trimEnd - 0.04) {
-        v.currentTime = trimStart;
-        setCurrentTime(trimStart);
+      const kept = getKeptSegments(editRef.current);
+      if (kept.length === 0) return;
+      const { start } = kept[0];
+      if (v.currentTime < start || v.currentTime >= kept[kept.length - 1].end - 0.04) {
+        v.currentTime = start;
+        setCurrentTime(start);
       }
       v.play().catch(() => {});
     } else {
@@ -384,6 +402,33 @@ export default function App() {
       trimEnd: clamp(t, Math.min(duration, prev.trimStart + 0.1), duration),
     }));
   }, [commit, currentTime]);
+
+  const selectionIsCut = selection !== null && coversRange(edit.cuts, selection);
+  const selectionIsMuted = selection !== null && coversRange(edit.mutes, selection);
+  // Never allow cutting the whole clip away
+  const canCut =
+    selection !== null &&
+    (selectionIsCut || getKeptDuration({ ...edit, cuts: addRange(edit.cuts, selection) }) >= 0.1);
+
+  const toggleCut = useCallback(() => {
+    if (!selection || !canCut) return;
+    commit((prev) => ({
+      ...prev,
+      cuts: (selectionIsCut ? subtractRange : addRange)(prev.cuts, selection),
+    }));
+    setSelection(null);
+  }, [selection, canCut, selectionIsCut, commit]);
+
+  /** Mutes the selected part, or the whole clip when nothing is selected */
+  const toggleMute = useCallback(() => {
+    if (!clipRef.current?.meta.hasAudio) return;
+    commit((prev) =>
+      selection
+        ? { ...prev, mutes: (selectionIsMuted ? subtractRange : addRange)(prev.mutes, selection) }
+        : { ...prev, muted: !prev.muted },
+    );
+    setSelection(null);
+  }, [selection, selectionIsMuted, commit]);
 
   const nudgeTrim = useCallback(
     (edge: 'in' | 'out', delta: number) => {
@@ -493,14 +538,11 @@ export default function App() {
       }
 
       if (e.key === 'Escape') {
-        if (exportOpen) {
-          setExportOpen(false);
-          return;
-        }
-        if (cropMode) {
-          setCropMode(false);
-          return;
-        }
+        // The export dialog handles Escape itself, it must stay open while rendering
+        if (exportOpen) return;
+        if (cropMode) setCropMode(false);
+        else setSelection(null);
+        return;
       }
 
       if (!clipRef.current || exportOpen) return;
@@ -537,7 +579,10 @@ export default function App() {
         setLoop((prev) => !prev);
       } else if (e.key.toLowerCase() === 'm') {
         e.preventDefault();
-        commit((prev) => ({ ...prev, muted: !prev.muted }));
+        toggleMute();
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        toggleCut();
       } else if (e.key.toLowerCase() === 'c') {
         e.preventDefault();
         setCropMode((prev) => !prev);
@@ -549,7 +594,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [exportOpen, cropMode, togglePlay, stepFrame, setInAtPlayhead, setOutAtPlayhead, undo, redo, commit]);
+  }, [exportOpen, cropMode, togglePlay, stepFrame, setInAtPlayhead, setOutAtPlayhead, undo, redo, toggleCut, toggleMute]);
 
   const openFilePicker = async () => {
     if (window.cutterDesktop) {
@@ -647,7 +692,8 @@ export default function App() {
               onPreviewEdit={preview}
               onEndPreview={endPreview}
               onResetAll={() => {
-                resetHistory(createInitialEdit(clip.meta.duration || 10));
+                commit(createInitialEdit(clip.meta.duration || 10));
+                setSelection(null);
                 setCropMode(false);
                 seek(0);
               }}
@@ -668,6 +714,13 @@ export default function App() {
             onToggleLoop={() => setLoop((prev) => !prev)}
             onToggleMute={() => commit((prev) => ({ ...prev, muted: !prev.muted }))}
             onSeek={seek}
+            selection={selection}
+            selectionIsCut={selectionIsCut}
+            selectionIsMuted={selectionIsMuted}
+            canCut={canCut}
+            onSelect={setSelection}
+            onToggleCut={toggleCut}
+            onToggleSelectionMute={toggleMute}
             onSetIn={setInAtPlayhead}
             onSetOut={setOutAtPlayhead}
             onResetTrim={() =>

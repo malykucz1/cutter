@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import type { AspectPreset, EditState, VideoMeta } from '../types';
 import { formatTimecode } from '../utils/timecode';
+import { getKeptDuration } from '../utils/ranges';
 import {
   clamp,
   getOutputSize,
@@ -77,7 +78,7 @@ export function InspectorPanel({
   const cropChanged = isCropModified(edit.crop) || edit.aspectPreset !== 'free';
   const zoomChanged = edit.zoom > 1.005 || Math.abs(edit.panX) > 0.005 || Math.abs(edit.panY) > 0.005;
   const anyModified = isEditModified(edit, meta.duration);
-  const cutDuration = Math.max(0, edit.trimEnd - edit.trimStart);
+  const cutDuration = getKeptDuration(edit);
 
   return (
     <aside className="w-[280px] shrink-0 border-l border-white/[0.08] bg-[#19191b] flex flex-col min-h-0 select-none">

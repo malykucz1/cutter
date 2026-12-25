@@ -10,9 +10,17 @@ export type AspectPreset = 'free' | '16:9' | '9:16' | '1:1' | '4:5' | '4:3';
 
 export type Rotation = 0 | 90 | 180 | 270;
 
+/** Seconds on the source video timeline */
+export interface TimeRange {
+  start: number;
+  end: number;
+}
+
 export interface EditState {
   trimStart: number;
   trimEnd: number;
+  cuts: TimeRange[];
+  mutes: TimeRange[];
   crop: CropRect;
   aspectPreset: AspectPreset;
   zoom: number;
@@ -56,6 +64,8 @@ export function createInitialEdit(duration: number): EditState {
   return {
     trimStart: 0,
     trimEnd: Math.max(0.1, duration),
+    cuts: [],
+    mutes: [],
     crop: { ...FULL_CROP },
     aspectPreset: 'free',
     zoom: 1,

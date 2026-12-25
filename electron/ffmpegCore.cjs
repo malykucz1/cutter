@@ -246,19 +246,29 @@ function buildAtempoChain(speed) {
   return filters;
 }
 
+/** Clamps ranges from the renderer to the clip and drops anything invalid */
+function cleanRanges(raw, duration) {
+  const max = duration > 0 ? duration : Infinity;
+  return (Array.isArray(raw) ? raw : [])
+    .map((r) => ({ start: clamp(Number(r?.start), 0, max), end: clamp(Number(r?.end), 0, max) }))
+    .filter((r) => Number.isFinite(r.start) && Number.isFinite(r.end) && r.end - r.start > 0.001)
+    .sort((a, b) => a.start - b.start);
+}
+
 function runExport(inputPath, probe, options, outputPath, onProgress) {
   const format = options.format === 'gif' ? 'gif' : 'mp4';
-  const probeDuration = probe.duration || 1;
-  const trimStart = clamp(Number(options.trimStart) || 0, 0, Math.max(0, probeDuration - 0.05));
-  const rawEnd = Number(options.trimEnd);
-  const trimEnd = clamp(
-    Number.isFinite(rawEnd) && rawEnd > trimStart ? rawEnd : probeDuration,
-    trimStart + 0.05,
-    probeDuration > 0 ? probeDuration : trimStart + 3600,
-  );
-  const trimDuration = Math.max(0.05, trimEnd - trimStart);
+  if (path.resolve(outputPath).toLowerCase() === path.resolve(inputPath).toLowerCase()) {
+    throw new Error('Pick a different file name, this one would replace the original video');
+  }
+  const segments = cleanRanges(options.segments, probe.duration);
+  if (segments.length === 0) {
+    throw new Error('Nothing left to export');
+  }
+  // Times inside the filter graph are relative to the start of the first kept part
+  const offset = segments[0].start;
+  const keptDuration = segments.reduce((sum, r) => sum + r.end - r.start, 0);
   const speed = clamp(Number(options.speed) || 1, 0.25, 4);
-  const expectedOutSec = trimDuration / speed;
+  const expectedOutSec = keptDuration / speed;
 
   const srcW = Math.max(2, Math.round(Number(options.sourceWidth) || probe.width || 1280));
   const srcH = Math.max(2, Math.round(Number(options.sourceHeight) || probe.height || 720));
@@ -321,58 +331,85 @@ function runExport(inputPath, probe, options, outputPath, onProgress) {
     vFilters.push(`setpts=PTS/${speed.toFixed(5)}`);
   }
 
-  const args = [
-    '-y',
-    '-ss',
-    trimStart.toFixed(4),
-    '-t',
-    trimDuration.toFixed(4),
-    '-i',
-    inputPath,
-  ];
+  const withAudio = format === 'mp4' && probe.hasAudio && !options.muted;
+  const n = segments.length;
+  const rel = (time) => (time - offset).toFixed(4);
+  const graph = [`[0:v:0]split=${n}${segments.map((_, i) => `[vs${i}]`).join('')}`];
+  if (withAudio) {
+    const mutes = cleanRanges(options.mutes, probe.duration);
+    const silence =
+      mutes.length > 0
+        ? `volume=0:enable='${mutes.map((r) => `between(t,${rel(r.start)},${rel(r.end)})`).join('+')}',`
+        : '';
+    graph.push(`[0:a:0]${silence}asplit=${n}${segments.map((_, i) => `[as${i}]`).join('')}`);
+  }
+  segments.forEach((r, i) => {
+    const range = `start=${rel(r.start)}:end=${rel(r.end)}`;
+    // Shift by the cut time, not STARTPTS, so audio and video keep their exact offset
+    graph.push(`[vs${i}]trim=${range},setpts=PTS-${rel(r.start)}/TB[v${i}]`);
+    if (withAudio) graph.push(`[as${i}]atrim=${range},asetpts=PTS-${rel(r.start)}/TB[a${i}]`);
+  });
+  graph.push(
+    `${segments.map((_, i) => (withAudio ? `[v${i}][a${i}]` : `[v${i}]`)).join('')}` +
+      `concat=n=${n}:v=1:a=${withAudio ? 1 : 0}[vc]${withAudio ? '[ac]' : ''}`,
+  );
 
+  const encodeArgs = [];
   if (format === 'gif') {
     const gifWidth = Math.min(720, outW);
     vFilters.push('fps=15');
     vFilters.push(`scale=${gifWidth}:-1:flags=lanczos`);
-    const chain = `${vFilters.join(',')},split[s0][s1];[s0]palettegen=max_colors=192[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3`;
-    args.push('-vf', chain, '-an', '-loop', '0');
+    graph.push(
+      `[vc]${vFilters.join(',')},split[s0][s1]`,
+      '[s0]palettegen=max_colors=192[p]',
+      '[s1][p]paletteuse=dither=bayer:bayer_scale=3[v]',
+    );
+    encodeArgs.push('-loop', '0');
   } else {
-    if (vFilters.length > 0) {
-      args.push('-vf', vFilters.join(','));
-    }
+    graph.push(`[vc]${vFilters.join(',') || 'null'}[v]`);
     const crfMap = { high: '18', balanced: '22', small: '28' };
-    const crf = crfMap[options.quality] || '22';
-    args.push(
+    encodeArgs.push(
       '-c:v',
       'libx264',
       '-preset',
       'fast',
       '-crf',
-      crf,
+      crfMap[options.quality] || '22',
       '-pix_fmt',
       'yuv420p',
       '-movflags',
       '+faststart',
     );
-
-    const muted = Boolean(options.muted);
-    const volume = clamp(Number(options.volume ?? 1), 0, 2);
-    if (probe.hasAudio && !muted) {
+    if (withAudio) {
+      const volume = clamp(Number(options.volume ?? 1), 0, 2);
       const aFilters = buildAtempoChain(speed);
       if (Math.abs(volume - 1) > 0.01) {
         aFilters.push(`volume=${volume.toFixed(3)}`);
       }
-      if (aFilters.length > 0) {
-        args.push('-af', aFilters.join(','));
-      }
-      args.push('-c:a', 'aac', '-b:a', '192k');
-    } else {
-      args.push('-an');
+      graph.push(`[ac]${aFilters.join(',') || 'anull'}[a]`);
+      encodeArgs.push('-map', '[a]', '-c:a', 'aac', '-b:a', '192k');
     }
   }
 
-  args.push('-progress', 'pipe:1', '-nostats', outputPath);
+  const ext = path.extname(outputPath);
+  // Render beside the target, so a canceled or failed export never damages an existing file
+  const partPath = `${outputPath.slice(0, outputPath.length - ext.length)}.part.${format}`;
+  const args = [
+    '-y',
+    '-ss',
+    offset.toFixed(4),
+    '-t',
+    rel(segments[n - 1].end),
+    '-i',
+    inputPath,
+    '-filter_complex',
+    graph.join(';'),
+    '-map',
+    '[v]',
+    ...encodeArgs,
+  ];
+
+  args.push('-progress', 'pipe:1', '-nostats', partPath);
 
   const child = spawn('ffmpeg', args);
   let stderr = '';
@@ -409,7 +446,14 @@ function runExport(inputPath, probe, options, outputPath, onProgress) {
     child.on('error', reject);
 
     child.on('close', (code) => {
-      if (code === 0 && fs.existsSync(outputPath)) {
+      if (code === 0 && fs.existsSync(partPath)) {
+        try {
+          fs.renameSync(partPath, outputPath);
+        } catch (err) {
+          fs.rmSync(partPath, { force: true });
+          reject(new Error(`Could not save the file, it may be open in another app (${err.code})`));
+          return;
+        }
         if (onProgress) onProgress(1);
         resolve({
           outputPath,
@@ -417,6 +461,7 @@ function runExport(inputPath, probe, options, outputPath, onProgress) {
           filename: path.basename(outputPath),
         });
       } else {
+        fs.rmSync(partPath, { force: true });
         const msg =
           stderr.trim().split('\n').slice(-4).join(' | ') || `ffmpeg exited with code ${code}`;
         reject(new Error(msg));

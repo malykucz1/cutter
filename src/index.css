@@ -156,3 +156,12 @@ input[type="range"].cutter-slider::-moz-range-thumb {
 .app-no-drag {
   -webkit-app-region: no-drag;
 }
+
+/* Cut out parts on the filmstrip */
+.cutter-removed {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(15, 15, 16, 0.92) 0 6px,
+    rgba(35, 35, 37, 0.92) 6px 12px
+  );
+}
