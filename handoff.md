@@ -190,7 +190,7 @@ Note: always keep `base: './'` in `vite.config.ts` or packaged Electron `loadFil
 - On shorter viewports (around `<= 900px` tall), the right inspector scrolls vertically to reach the bottom of **Playback** (all controls remain accessible above **Reset all edits**).
 - `electron/main.cjs` expects `ffmpeg` and `ffprobe` on the host machine's `PATH`; they are not bundled inside `.CUTTER.exe`.
 - Temporary files: sample clip caches at `os.tmpdir()/cutter-sample.mp4`; browser-mode uploads/exports go to `os.tmpdir()/cutter-sessions`.
-- Electron packaging currently targets `win32-x64` (`--ignore="^/(dist-app|src|server|test|\.git)"`); keep `package.json`, `dist`, `electron`, and `build` included.
+- Electron packaging currently targets `win32-x64` (`--ignore="^/(dist-app|src|server|test|docs|handoff|\.git)"`); keep `package.json`, `dist`, `electron`, and `build` included.
 
 ---
 

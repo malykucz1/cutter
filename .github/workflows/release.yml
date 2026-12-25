@@ -1,0 +1,25 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: choco install ffmpeg -y --no-progress
+      - run: npm ci
+      - run: npm test
+      - run: npm run app:package
+      - run: Compress-Archive dist-app/Cutter-win32-x64/* Cutter-windows-x64.zip
+      - run: gh release create $env:GITHUB_REF_NAME Cutter-windows-x64.zip --verify-tag --title "Cutter $env:GITHUB_REF_NAME" --notes-file docs/release-notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}
