@@ -1,0 +1,158 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-bg-deep: #0f0f10;
+  --color-bg-page: #141415;
+  --color-bg-surface: #19191b;
+  --color-bg-raised: #232325;
+  --color-hairline: rgba(237, 237, 237, 0.08);
+  --color-hairline-strong: rgba(237, 237, 237, 0.16);
+  --color-ink-primary: #ededed;
+  --color-ink-secondary: #a1a1a6;
+  --color-ink-muted: #85858b;
+  --color-accent: #e85d3f;
+  --color-accent-hover: #ee6c50;
+  --color-ok: #4cc38a;
+  --color-err: #e5484d;
+}
+
+:root {
+  color-scheme: dark;
+  --ease-cutter: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  background-color: #141415;
+  color: #ededed;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom matte range slider */
+input[type="range"].cutter-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 20px;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].cutter-slider:focus-visible {
+  outline: none;
+}
+
+input[type="range"].cutter-slider::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(237, 237, 237, 0.14);
+}
+
+input[type="range"].cutter-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ededed;
+  border: 2px solid #19191b;
+  margin-top: -5.5px;
+  transition: transform 140ms var(--ease-cutter), background-color 140ms var(--ease-cutter);
+}
+
+input[type="range"].cutter-slider:hover::-webkit-slider-thumb {
+  transform: scale(1.08);
+}
+
+input[type="range"].cutter-slider:focus-visible::-webkit-slider-thumb {
+  background: #e85d3f;
+  box-shadow: 0 0 0 2px #19191b, 0 0 0 4px rgba(232, 93, 63, 0.5);
+}
+
+input[type="range"].cutter-slider::-moz-range-track {
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(237, 237, 237, 0.14);
+}
+
+input[type="range"].cutter-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ededed;
+  border: 2px solid #19191b;
+}
+
+/* Subtle scrollbar for inspector */
+.cutter-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.cutter-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.cutter-scroll::-webkit-scrollbar-thumb {
+  background: rgba(237, 237, 237, 0.12);
+  border-radius: 999px;
+}
+
+.cutter-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(237, 237, 237, 0.22);
+}
+
+/* Single subtle entrance */
+@keyframes cutter-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-enter {
+  animation: cutter-enter 280ms var(--ease-cutter) both;
+}
+
+@keyframes cutter-modal {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-modal {
+  animation: cutter-modal 180ms var(--ease-cutter) both;
+}
+
+.ease-cutter {
+  transition-timing-function: var(--ease-cutter);
+}
+
+/* Native frameless title bar drag regions (Electron desktop) */
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
